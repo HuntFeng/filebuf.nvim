@@ -100,6 +100,9 @@ function M.new(root)
 		row_of = nil, -- inverse: row_of[row] = lnum
 		show_hidden = nil, -- which projection `view` currently holds
 		sorted_by = nil, -- which method the child index is ordered by
+		-- Lazy loading: set of dir rows (0 = root) whose children are in the
+		-- rows.  nil means every directory is loaded (a full-depth scan).
+		loaded = nil,
 	}
 end
 
@@ -129,6 +132,7 @@ function M.build(snap, output, ignore_set, pruned)
 	snap.view, snap.row_of, snap.sorted, snap.names = nil, nil, nil, nil
 	snap.child_start, snap.child_flat = nil, nil
 	snap.sorted_by, snap.show_hidden = nil, nil
+	snap.loaded = nil
 
 	-- Exact row count first, so every array below is allocated at its final
 	-- size (see newarr).  One memchr pass over the output -- ~2ms at 6MB,
@@ -387,7 +391,11 @@ local function sort_range(snap, s, e, method)
 		for i = 1, k do
 			local r = flat[s + i - 1]
 			rows[i] = r
-			key[r] = ((names and names[r]) or raw:sub(off[r], off[r] + len[r] - 1)):lower()
+			local nm = (names and names[r]) or raw:sub(off[r], off[r] + len[r] - 1)
+			-- The raw name breaks case-only ties, so the order is total and a
+			-- re-projection reproduces it exactly (lazy loading inserts lines
+			-- into the existing buffer and relies on that).
+			key[r] = nm:lower() .. "\0" .. nm
 		end
 	elseif method == "type" then
 		-- Type priority is a single leading digit, so a plain string compare
@@ -395,8 +403,8 @@ local function sort_range(snap, s, e, method)
 		for i = 1, k do
 			local r = flat[s + i - 1]
 			rows[i] = r
-			key[r] = (PRIO[kind[r] % (KIND_MASK + 1)] or 5)
-				.. ((names and names[r]) or raw:sub(off[r], off[r] + len[r] - 1)):lower()
+			local nm = (names and names[r]) or raw:sub(off[r], off[r] + len[r] - 1)
+			key[r] = (PRIO[kind[r] % (KIND_MASK + 1)] or 5) .. nm:lower() .. "\0" .. nm
 		end
 	elseif method == "modified" or method == "created" then
 		local ts = method == "modified" and snap.mtime or snap.ctime
@@ -409,7 +417,8 @@ local function sort_range(snap, s, e, method)
 			local r = flat[s + i - 1]
 			rows[i] = r
 			-- Key is 0-padded timestamp + lowercased name for deterministic order.
-			key[r] = string.format("%020d", ts[r] or 0) .. (name_of[r] or raw:sub(off[r], off[r] + len[r] - 1)):lower()
+			local nm = name_of[r] or raw:sub(off[r], off[r] + len[r] - 1)
+			key[r] = string.format("%020d", ts[r] or 0) .. nm:lower() .. "\0" .. nm
 		end
 		cmp = function(a, b)
 			return key[a] > key[b] -- newer first
@@ -889,6 +898,11 @@ function M.apply_ops(snap, ops, ignore_set)
 			indent[row] = (prow == 0) and 0 or indent[prow] + 1
 			kind[row] = c.type == "dir" and KIND_DIR or (c.type == "link" and KIND_LINK or 0)
 			reflag(row, c.name, c.path)
+			-- A directory a save just created holds only what the save put in
+			-- it, all of which is in the ops, so it counts as loaded.
+			if snap.loaded and c.type == "dir" then
+				snap.loaded[row] = true
+			end
 			-- Stat the newly-created path for timestamps so time-based sorting
 			-- works without a rescan.  The filesystem op already succeeded.
 			if snap.mtime then
@@ -930,6 +944,136 @@ function M.apply_ops(snap, ops, ignore_set)
 	snap.view, snap.row_of = nil, nil
 	prof.stop()
 	return true
+end
+
+----------------------------------------------------------------------
+-- Lazy loading
+----------------------------------------------------------------------
+
+--- Whether `row`'s children are in the rows.  Row 0 is the root.
+---@param snap table
+---@param row  number
+---@return boolean
+function M.is_loaded(snap, row)
+	local loaded = snap.loaded
+	return loaded == nil or loaded[row] == true
+end
+
+--- After a depth-limited scan, record which directories it fully listed:
+--- every directory shallower than the deepest scanned level.
+---@param snap     table
+---@param maxdepth number  the find -maxdepth the rows came from
+function M.mark_loaded_to_depth(snap, maxdepth)
+	local loaded = { [0] = true }
+	local kind, indent = snap.kind, snap.indent
+	local limit = maxdepth - 2
+	for row = 1, snap.n do
+		if kind[row] % (KIND_MASK + 1) == KIND_DIR and indent[row] <= limit then
+			loaded[row] = true
+		end
+	end
+	snap.loaded = loaded
+end
+
+--- Append the listings of not-yet-loaded directories as new rows.
+---
+--- Each batch item is { parent_row, output } where output is one
+--- "1\ttype\tmtime\tctime\tname\n" line per child (the find -printf
+--- format, depth 1 relative to the parent).  The outputs are concatenated
+--- onto `raw`, so names stay slices like every other row.
+---
+--- A child already present under the parent (a save created it while the
+--- parent was still unloaded) is skipped rather than duplicated.
+---
+--- Every derived structure is rebuilt or dropped: the caller must
+--- re-project before the next lookup through `view`.
+---@param snap       table
+---@param batch      table[]   { { parent_row, output }, ... }
+---@param ignore_set table|nil absolute ignored paths → true
+---@return number added  rows appended
+function M.append_children(snap, batch, ignore_set)
+	if not snap.child_start then
+		M.build_index(snap)
+	end
+	local loaded = snap.loaded
+	if not loaded then
+		return 0
+	end
+	local start, flat = snap.child_start, snap.child_flat
+	local off, len, indent, kind, parent = snap.off, snap.len, snap.indent, snap.kind, snap.parent
+	local mtime, ctime = snap.mtime, snap.ctime
+	local n0 = snap.n
+	local n = n0
+	local parts = { snap.raw }
+	local base = #snap.raw
+
+	for _, item in ipairs(batch) do
+		local prow, out = item[1], item[2]
+		if not loaded[prow] then
+			loaded[prow] = true
+			local have = {}
+			if prow <= n0 then
+				for i = start[prow], start[prow + 1] - 1 do
+					local c = flat[i]
+					if math.floor(kind[c] / F_DEAD) % 2 == 0 then
+						have[M.name(snap, c)] = true
+					end
+				end
+			end
+			local ppath = prow == 0 and snap.root or M.path_of(snap, prow)
+			local child_indent = prow == 0 and 0 or indent[prow] + 1
+
+			local pos, total = 1, #out
+			while pos <= total do
+				local t1 = out:find("\t", pos, true)
+				local t2 = t1 and out:find("\t", t1 + 1, true)
+				local t3 = t2 and out:find("\t", t2 + 1, true)
+				local t4 = t3 and out:find("\t", t3 + 1, true)
+				if not t4 then
+					break
+				end
+				local eol = out:find("\n", t4 + 1, true) or (total + 1)
+				local name_off = t4 + 1
+				local name = out:sub(name_off, eol - 1)
+				if name ~= "" and not have[name] then
+					n = n + 1
+					off[n] = base + name_off
+					len[n] = eol - name_off
+					indent[n] = child_indent
+					parent[n] = prow
+					if mtime then
+						local mt = tonumber(out:sub(t2 + 1, t3 - 1))
+						local ct = tonumber(out:sub(t3 + 1, t4 - 1))
+						mtime[n] = mt and math.floor(mt * 1000) or 0
+						ctime[n] = ct and math.floor(ct * 1000) or 0
+					end
+					local ftype = out:byte(t1 + 1)
+					local bits = ftype == 100 and KIND_DIR or (ftype == 108 and KIND_LINK or 0)
+					if name:byte(1) == DOT then
+						bits = bits + F_HIDDEN
+					end
+					if ignore_set and ignore_set[ppath .. "/" .. name] then
+						bits = bits + F_IGNORED
+					end
+					kind[n] = bits
+				end
+				pos = eol + 1
+			end
+			parts[#parts + 1] = out
+			base = base + #out
+		end
+	end
+
+	if #parts > 1 then
+		snap.raw = table.concat(parts)
+	end
+	snap.n = n
+	if n > n0 or #parts > 1 then
+		M.build_index(snap)
+		snap.sorted = {}
+		snap.view, snap.row_of = nil, nil
+	end
+	return n - n0
 end
 
 return M

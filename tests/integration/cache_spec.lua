@@ -223,8 +223,14 @@ describe("row cache", function()
 		local st = helpers.state(buf)
 		assert.is_true(st.snap_clean)
 		-- What the cache projects is what a completely fresh scan would produce.
+		-- The fresh scan uses the same depth mode as the render did.
+		local lazy = require("filebuf.lazy")
 		local fresh = require("filebuf.snapshot").new(tmpdir)
-		local fresh_lines = scan.scan_into(fresh, tmpdir, { show_hidden = st.show_hidden })
+		local fresh_lines = scan.scan_into(fresh, tmpdir, {
+			show_hidden = st.show_hidden,
+			lazy = lazy.enabled(),
+			maxdepth = lazy.enabled() and lazy.DEPTH or nil,
+		})
 		assert.same(fresh_lines, helpers.get_buffer_lines(buf))
 	end)
 

@@ -91,8 +91,15 @@ require("filebuf").setup({
     -- Options: "name", "type", "created", "modified"
     sort_method = "type",
 
-	--- The tree is scanned to this depth
+	--- The tree is scanned to this depth (when lazy_load is false)
 	max_depth = 20,
+
+    -- Scan two levels up front, then list a folder's subfolders only once it
+    -- is visible, so every folder on screen shows whether it is empty.
+    -- Opening a fold (zo, zR, search, ...) loads one more level; zR reveals
+    -- one more level per press.  Loading pauses while the buffer has unsaved
+    -- edits and resumes after :w.
+    lazy_load = true,
 
     -- Customize or disable keymaps (set to false to disable)
     keymaps = {

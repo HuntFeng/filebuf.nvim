@@ -267,7 +267,10 @@ end
 ---
 ---@param snap  table   from snapshot.new
 ---@param root  string  absolute root directory
----@param opts? table   { maxdepth?: number, show_hidden?: boolean, prune?: boolean }
+--- With `lazy`, the rows are marked loaded down to maxdepth (see
+--- filebuf.lazy) and `after_build(snap, ignore_set)` runs before the
+--- projection, so the caller can load more rows into the same render.
+---@param opts? table   { maxdepth?: number, show_hidden?: boolean, prune?: boolean, lazy?: boolean, after_build?: fun(snap: table, ignore_set: table|nil) }
 ---@return string[]|nil lines
 function M.scan_into(snap, root, opts)
 	prof.start("render.tree.scan.scan_into")
@@ -288,7 +291,10 @@ function M.scan_into(snap, root, opts)
 	-- knows it has to rescan once to fill them in.
 	local prune = opts.prune
 	if prune == nil then
-		prune = not show_hidden
+		-- A lazy scan is two levels deep and descends into nothing hidden on
+		-- its own, so pruning buys nothing -- and an unpruned snapshot lets
+		-- "show hidden" stay a re-projection.
+		prune = not show_hidden and not opts.lazy
 	end
 	local prune_dirs = prune and ignored_dirs or nil
 
@@ -304,6 +310,12 @@ function M.scan_into(snap, root, opts)
 	prof.start("render.tree.scan.scan_into.build")
 	snap.root = root
 	snapshot.build(snap, output, ignore_set, prune_dirs ~= nil and #prune_dirs > 0)
+	if opts.lazy then
+		snapshot.mark_loaded_to_depth(snap, maxdepth)
+		if opts.after_build then
+			opts.after_build(snap, ignore_set)
+		end
+	end
 	prof.stop()
 
 	prof.start("render.tree.scan.scan_into.project")

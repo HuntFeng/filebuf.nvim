@@ -14,6 +14,8 @@ local prof = require("filebuf.profiler")
 local line_mod = require("filebuf.line")
 local state = require("filebuf.state")
 local git = require("filebuf.git")
+local snapshot = require("filebuf.snapshot")
+local lazy = require("filebuf.lazy")
 
 local M = {}
 
@@ -55,10 +57,22 @@ function M.on_win(_, winid, bufnr, toprow, botrow)
 
 	local resolve = state.range_resolver(bufnr)
 
+	-- Lazy loading: queue every visible directory whose children are not
+	-- loaded yet (see filebuf.lazy).  Only while the snapshot describes the
+	-- buffer, which also means it is unedited.
+	local snap = st.snap
+	local lazy_view = st.snap_clean and snap and snap.loaded and snap.view
+
 	local lnum = toprow + 1 -- toprow is 0-indexed; lines are 1-indexed
 	local count = 0
 	while lnum <= botrow + 1 and count <= height + 2 do
 		local entry = resolve(lnum)
+		if lazy_view then
+			local row = lazy_view[lnum]
+			if row and not snap.loaded[row] and snapshot.is_dir(snap, row) then
+				lazy.request(bufnr, row)
+			end
+		end
 		if entry then
 			local name_start = use_tabs and entry.indent or (entry.indent * iw)
 			local suffix = (entry.type == "dir" or entry.type == "link") and 1 or 0
