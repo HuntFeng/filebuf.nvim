@@ -23,6 +23,7 @@ local state = require("filebuf.state")
 local git = require("filebuf.git")
 local snapshot = require("filebuf.snapshot")
 local fold = require("filebuf.fold")
+local lazy = require("filebuf.lazy")
 
 local M = {}
 
@@ -442,7 +443,10 @@ function M.tree(buf, opts)
 	-- Cancel any in-flight deep scan before we re-render.
 	M.cancel_deep_scan(buf)
 
-	if opts.shallow_first then
+	local lazy_on = lazy.enabled()
+
+	-- A lazy render is already shallow; there is no deep scan to follow.
+	if opts.shallow_first and not lazy_on then
 		prof.stop()
 		return _tree_shallow_then_deep(buf, st, opts)
 	end
@@ -481,7 +485,13 @@ function M.tree(buf, opts)
 
 	local lines, ignore_set = scan.scan_into(st.snap, st.root, {
 		show_hidden = show_hidden,
-		maxdepth = opts.maxdepth,
+		maxdepth = lazy_on and lazy.DEPTH or opts.maxdepth,
+		lazy = lazy_on,
+		-- Load what the restored folds will make visible before the first
+		-- write, so the render needs no follow-up inserts.
+		after_build = lazy_on and function(snap, iset)
+			lazy.preload(snap, open_dirs, show_hidden, iset)
+		end or nil,
 	})
 	if not lines then
 		vim.notify("filebuf: find(1) failed — is the directory accessible?", vim.log.levels.ERROR)

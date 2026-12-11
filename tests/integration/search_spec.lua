@@ -131,11 +131,23 @@ describe("search", function()
 		buf = helpers.open_filebuf(tmpdir)
 		local before = helpers.get_buffer_lines(buf)
 		assert.is_not_nil(entry_at(buf, tmpdir .. "/a/sibling"))
-		assert.is_not_nil(entry_at(buf, tmpdir .. "/a/sibling/untouched.txt"))
 
 		search.run(buf, "needle")
-		-- Finding needle.txt must not change unrelated buffer lines.
-		assert.same(before, helpers.get_buffer_lines(buf))
+		-- Finding needle.txt must not change unrelated buffer lines.  With lazy
+		-- loading, revealing the hit may insert the lines of directories on
+		-- its ancestor chain, but every existing line stays, in order, and
+		-- nothing appears outside that chain.
+		local after = helpers.get_buffer_lines(buf)
+		local i = 1
+		for _, line in ipairs(after) do
+			if line == before[i] then
+				i = i + 1
+			end
+		end
+		assert.equals(#before + 1, i)
+		for _, e in ipairs(helpers.display_entries(buf)) do
+			assert.is_false(vim.startswith(e.path, tmpdir .. "/a/sibling/"), e.path)
+		end
 		assert.same({ tmpdir .. "/a/b/needle.txt" }, match_paths(buf))
 	end)
 

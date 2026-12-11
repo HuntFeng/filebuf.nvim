@@ -361,6 +361,8 @@ function M.reveal_paths(buf, paths)
 	local found = {}
 	for _, path in ipairs(paths) do
 		if vim.startswith(path, st.root .. "/") then
+			-- Lazy mode: ancestors may not have lines yet.
+			require("filebuf.lazy").ensure_path(buf, path)
 			open_ancestor_folds(buf, st, path)
 			local entry = state.entry_of(buf, path)
 			if entry then

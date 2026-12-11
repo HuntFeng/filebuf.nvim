@@ -7,6 +7,7 @@
 ---@field show_hidden boolean  when false, entries whose name starts with "." are hidden
 ---@field sort_method string  sort order: "type" | "name" | "modified" | "created"
 ---@field save_confirmation boolean  when true, show a confirmation dialog before :w applies changes to the filesystem
+---@field lazy_load boolean  when true, scan two levels up front and list a folder's subfolders only when it becomes visible
 ---@field keymaps table  maps action names to key strings; set a value to false to disable
 local config = {
 	permanent_delete = false,
@@ -15,6 +16,7 @@ local config = {
 	show_hidden = false,
 	save_confirmation = true,
 	max_depth = 20,
+	lazy_load = true,
 	hijack_netrw = true,
 	sort_method = "type",
 	---@type table<string, string|boolean>

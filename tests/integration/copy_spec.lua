@@ -125,7 +125,15 @@ describe("copy", function()
 
 	it("drops entries nested under a yanked directory", function()
 		local tree = goto_line("tree/")
-		require("filebuf.copy").yank(buf, tree, tree + 3)
+		-- The subtree's extent depends on what is loaded (lazy loading leaves
+		-- deep/ unexpanded), so select exactly the indented lines below tree/.
+		local lines = helpers.get_buffer_lines(buf)
+		local last = tree
+		while lines[last + 1] and lines[last + 1]:match("^%s") do
+			last = last + 1
+		end
+		assert.is_true(last > tree)
+		require("filebuf.copy").yank(buf, tree, last)
 
 		local clip = helpers.state(buf).clipboard
 		assert.equals(1, #clip)
